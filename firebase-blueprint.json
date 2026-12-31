@@ -1,0 +1,235 @@
+{
+  "entities": {
+    "DeskTicket": {
+      "title": "DeskTicket",
+      "description": "In-app front desk message sent by a hotel guest, including optional Traditional Chinese translation, translated staff reply, and status.",
+      "type": "object",
+      "properties": {
+        "guestName": {
+          "type": "string",
+          "description": "Guest display name",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "roomNumber": {
+          "type": "string",
+          "description": "Guest room number (optional)",
+          "maxLength": 20
+        },
+        "language": {
+          "type": "string",
+          "description": "Guest selected locale code",
+          "enum": ["zh-TW", "en", "ja", "ko", "vi", "th", "tl"]
+        },
+        "message": {
+          "type": "string",
+          "description": "Original guest message text",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "messageZh": {
+          "type": "string",
+          "description": "Traditional Chinese translation of guest message",
+          "maxLength": 1500
+        },
+        "messageTranslationFailed": {
+          "type": "boolean",
+          "description": "Whether automatic translation of guest message failed or was unavailable"
+        },
+        "status": {
+          "type": "string",
+          "description": "Ticket handling status",
+          "enum": ["pending", "resolved", "expired_cleared"]
+        },
+        "category": {
+          "type": "string",
+          "description": "Request category tag",
+          "enum": ["housekeeping", "maintenance", "transport", "local-info", "other"]
+        },
+        "checkOutDate": {
+          "type": "string",
+          "description": "Guest check-out date in YYYY-MM-DD (Taiwan UTC+8)",
+          "maxLength": 10
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC ISO timestamp for automatic clearing at 12:00:00 UTC+8 on check-out date",
+          "maxLength": 40
+        },
+        "reply": {
+          "type": "string",
+          "description": "Original Traditional Chinese reply from front desk staff",
+          "maxLength": 1000
+        },
+        "replyTranslated": {
+          "type": "string",
+          "description": "Staff reply translated into guest's preferred language",
+          "maxLength": 1500
+        },
+        "replyTranslationFailed": {
+          "type": "boolean",
+          "description": "Whether automatic translation of staff reply failed or was unavailable"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Optional Firebase Auth UID of the guest who created this ticket",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "repliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server reply timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": ["guestName", "roomNumber", "language", "message", "status", "createdAt"]
+    },
+    "GuestProfile": {
+      "title": "GuestProfile",
+      "description": "Synced guest preferences (display name, room number, check-out date, auto-clear timestamp, language) for cross-device continuity.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Guest display name",
+          "maxLength": 60
+        },
+        "room": {
+          "type": "string",
+          "description": "Guest room number",
+          "maxLength": 20
+        },
+        "checkOutDate": {
+          "type": "string",
+          "description": "Guest check-out date in YYYY-MM-DD (Taiwan UTC+8)",
+          "maxLength": 10
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC ISO timestamp for automatic clearing at 12:00:00 UTC+8 on check-out date",
+          "maxLength": 40
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred UI language",
+          "enum": ["zh-TW", "en", "ja", "ko", "vi", "th", "tl"]
+        },
+        "onboarded": {
+          "type": "boolean",
+          "description": "Whether the guest completed initial welcome setup"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": ["name", "room", "language", "onboarded", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted allowlist document granting front desk admin access to a Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Verified staff email",
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "description": "Role identifier",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["email", "role"]
+    },
+    "HotelAnnouncement": {
+      "title": "HotelAnnouncement",
+      "description": "Front desk broadcast notification targeting either all in-house rooms or specific room numbers. Must not contain private guest PII.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Optional short notice headline",
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "description": "Notice body text authored by front desk staff",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "priority": {
+          "type": "string",
+          "description": "Visual urgency level for guest notice banner",
+          "enum": ["info", "important", "urgent"]
+        },
+        "targetScope": {
+          "type": "string",
+          "description": "Whether the notice targets all in-house rooms or specific rooms",
+          "enum": ["all", "rooms"]
+        },
+        "targetRooms": {
+          "type": "array",
+          "description": "List of targeted room numbers when targetScope is rooms (max 110)"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this announcement is currently published and visible to targeted rooms"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional ISO timestamp when the notice automatically stops displaying",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        },
+        "authorEmail": {
+          "type": "string",
+          "description": "Verified staff email who authored the announcement",
+          "maxLength": 128
+        }
+      },
+      "required": ["title", "message", "priority", "targetScope", "targetRooms", "active", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/DeskTicket" },
+      "description": "Guest front-desk messages with dual-language original and translated text. Guests create with high-entropy IDs (>= 24 chars) and read their own doc; Admins list, reply, toggle status, and delete for checkout cleanup."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/GuestProfile" },
+      "description": "Signed-in guest preferences synced across desktop, tablet, and mobile devices."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Trusted server/console-managed admin role records."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/HotelAnnouncement" },
+      "description": "Front desk notices targeting all in-house rooms or selected room numbers. Admins create, toggle active, edit, and delete; active notices are readable by in-house guest devices."
+    }
+  }
+}

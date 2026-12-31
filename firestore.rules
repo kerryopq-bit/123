@@ -1,0 +1,253 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened helpers ----
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'kerryopq@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidLocale(code) {
+      return code is string && code in ['zh-TW', 'en', 'ja', 'ko', 'vi', 'th', 'tl'];
+    }
+
+    function isValidStatus(status) {
+      return status is string && status in ['pending', 'resolved', 'expired_cleared'];
+    }
+
+    function isValidCategory(category) {
+      return category is string && category in ['housekeeping', 'maintenance', 'transport', 'local-info', 'other'];
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll(['guestName', 'roomNumber', 'language', 'message', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'guestName',
+          'roomNumber',
+          'language',
+          'message',
+          'messageZh',
+          'messageTranslationFailed',
+          'status',
+          'category',
+          'checkOutDate',
+          'expiresAt',
+          'reply',
+          'replyTranslated',
+          'replyTranslationFailed',
+          'ownerUid',
+          'createdAt',
+          'repliedAt',
+          'updatedAt'
+        ]) &&
+        data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60 &&
+        data.roomNumber is string && data.roomNumber.size() <= 20 &&
+        isValidLocale(data.language) &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        isValidStatus(data.status) &&
+        data.createdAt is timestamp &&
+        (!('category' in data) || isValidCategory(data.category)) &&
+        (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 10)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40)) &&
+        (!('messageZh' in data) || (data.messageZh is string && data.messageZh.size() <= 1500)) &&
+        (!('messageTranslationFailed' in data) || data.messageTranslationFailed is bool) &&
+        (!('reply' in data) || (data.reply is string && data.reply.size() <= 1000)) &&
+        (!('replyTranslated' in data) || (data.replyTranslated is string && data.replyTranslated.size() <= 1500)) &&
+        (!('replyTranslationFailed' in data) || data.replyTranslationFailed is bool) &&
+        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('repliedAt' in data) || data.repliedAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidGuestProfile(data) {
+      return data.keys().hasAll(['name', 'room', 'language', 'onboarded', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'room', 'checkOutDate', 'expiresAt', 'language', 'onboarded', 'updatedAt']) &&
+        data.name is string && data.name.size() <= 60 &&
+        data.room is string && data.room.size() <= 20 &&
+        (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 10)) &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40)) &&
+        isValidLocale(data.language) &&
+        data.onboarded is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Desk Tickets (cross-device sync for guest replies & staff inbox) ----
+    // 【重要資安提醒】切勿將 `/tickets` 的 `allow list` 或 `allow read` 改為公開（例如 `if true`）！
+    // 否則任何人都可批次撈取全體房客的訂房大名、房號、退房日與私密留言。
+    // 旅客端無須 Google 登入：僅可透過自己持有的高熵值 ID (>= 24 字元) 建立並單筆讀取回覆；
+    // 未來若在 Firebase Console 啟用 Anonymous Auth，亦可進一步比對 `ownerUid == request.auth.uid`。
+    match /tickets/{ticketId} {
+      // Single-doc get allowed for Admin, owning UID (incl. future Anonymous Auth), or bearer high-entropy ID (>= 24 chars)
+      allow get: if isValidId(ticketId) && (
+        isAdmin() ||
+        (isSignedIn() && 'ownerUid' in existing() && existing().ownerUid == request.auth.uid) ||
+        ticketId.size() >= 24
+      );
+
+      // List queries strictly restricted to Admin or signed-in owner querying their own tickets (NEVER public!)
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.ownerUid == request.auth.uid
+      );
+
+      // Guest (no Google login required) or signed-in user may create a new pending ticket with a high-entropy ID
+      allow create: if isValidId(ticketId) &&
+        ticketId.size() >= 24 &&
+        isValidTicket(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        !('reply' in incoming()) &&
+        !('replyTranslated' in incoming()) &&
+        !('repliedAt' in incoming()) &&
+        (!('ownerUid' in incoming()) || (isSignedIn() && incoming().ownerUid == request.auth.uid));
+
+      // Action-based Admin updates (status toggle / auto-archive, bilingual reply, translation retry)
+      // plus strictly scoped one-time guest optimistic translation completion (bearer ticketId >= 24).
+      allow update: if isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().guestName == existing().guestName &&
+        incoming().roomNumber == existing().roomNumber &&
+        incoming().language == existing().language &&
+        incoming().message == existing().message &&
+        ((!('ownerUid' in existing()) && !('ownerUid' in incoming())) ||
+          ('ownerUid' in existing() && 'ownerUid' in incoming() && incoming().ownerUid == existing().ownerUid)) &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && (
+            // Action 1: Toggle ticket status or archive as expired_cleared
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            // Action 2: Save reply and translated reply
+            (incoming().diff(existing()).affectedKeys().hasOnly(['reply', 'replyTranslated', 'replyTranslationFailed', 'repliedAt', 'updatedAt']) &&
+              'repliedAt' in incoming() && incoming().repliedAt == request.time) ||
+            // Action 3: Retry / update guest message translation
+            incoming().diff(existing()).affectedKeys().hasOnly(['messageZh', 'messageTranslationFailed', 'updatedAt'])
+          )) ||
+          // Action 4: Guest optimistic background translation fill (one-time while pending & untranslated)
+          (ticketId.size() >= 24 &&
+            existing().status == 'pending' &&
+            incoming().status == existing().status &&
+            (!('messageZh' in existing()) || existing().messageZh == '') &&
+            (!('ownerUid' in existing()) || (isSignedIn() && existing().ownerUid == request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['messageZh', 'messageTranslationFailed', 'updatedAt']))
+        );
+
+      // Admin checkout cleanup: delete single or batch resolved / room tickets
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // ---- Synced Guest Profile Preferences ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidGuestProfile(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidGuestProfile(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'room', 'checkOutDate', 'expiresAt', 'language', 'onboarded', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'message', 'priority', 'targetScope', 'targetRooms', 'active', 'createdAt']) &&
+        data.keys().hasOnly([
+          'title',
+          'message',
+          'priority',
+          'targetScope',
+          'targetRooms',
+          'active',
+          'createdAt',
+          'expiresAt',
+          'updatedAt',
+          'authorEmail'
+        ]) &&
+        data.title is string && data.title.size() <= 80 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+        data.priority is string && data.priority in ['info', 'important', 'urgent'] &&
+        data.targetScope is string && data.targetScope in ['all', 'rooms'] &&
+        data.targetRooms is list && data.targetRooms.size() <= 110 &&
+        ((data.targetScope == 'all' && data.targetRooms.size() == 0) ||
+          (data.targetScope == 'rooms' && data.targetRooms.size() >= 1 && data.targetRooms[0] is string && data.targetRooms[0].size() <= 10)) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+        (!('authorEmail' in data) || (data.authorEmail is string && data.authorEmail.size() <= 128));
+    }
+
+    // ---- Front Desk Broadcast Announcements (all in-house rooms or selected rooms) ----
+    // 【資安提醒】公告僅供飯店營運通知（如維護、包裹到達、天氣提醒），切勿填入旅客姓名、電話或個資。
+    match /announcements/{announcementId} {
+      // Single-doc get: Admin can read all; guests can only read active notices
+      allow get: if isValidId(announcementId) && (
+        isAdmin() || existing().active == true
+      );
+
+      // List queries: Admin can list all; guests must explicitly query active == true
+      allow list: if isAdmin() || resource.data.active == true;
+
+      // Admin-only create with strict schema and server timestamp
+      allow create: if isVerifiedEmail() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == request.time &&
+        (!('authorEmail' in incoming()) || incoming().authorEmail == request.auth.token.email) &&
+        isAdmin();
+
+      // Admin-only action-based updates (toggle active state or edit notice)
+      allow update: if isVerifiedEmail() &&
+        isValidId(announcementId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'priority', 'targetScope', 'targetRooms', 'expiresAt', 'active', 'updatedAt'])
+        );
+
+      // Admin-only delete
+      allow delete: if isVerifiedEmail() && isValidId(announcementId) && isAdmin();
+    }
+
+    // ---- Trusted Admin Role Lookup (console/server managed) ----
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+  }
+}

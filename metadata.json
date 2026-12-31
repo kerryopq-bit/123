@@ -1,0 +1,6 @@
+{
+  "name": "Ferrary Hotel Taipei Guide",
+  "description": "A multilingual mobile-first travel magazine guide for guests staying at Ferrary Hotel (Kangding Rd, Ximending, Taipei).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
